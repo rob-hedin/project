@@ -46,10 +46,10 @@ Useful functions:
 # Users
 `app_user` (`user` is a reserved word) belongs to one organization.
 
-- `login_id` is a username or email: 3 to 254 characters, no whitespace. It is unique across all organizations, ignoring case, because sign-in happens before the organization is known.
+- `login_id` is a username or email: 3 to 254 characters, no whitespace. It is unique within its organization, ignoring case. The organization is known at sign-in (inferred or chosen by the user).
 - `password_hash` holds a bcrypt hash, never the plaintext. The domain rejects anything that isn't a bcrypt string.
 - `hash_password(plaintext [, cost])` hashes with a fresh salt (cost 12 by default). Passwords must be 8 characters to 72 bytes (bcrypt ignores anything past 72 bytes, so longer ones are rejected rather than silently truncated).
-- `authenticate_user(login, plaintext)` returns the user id, or NULL.
+- `authenticate_user(org_id, login, plaintext)` returns the user id, or NULL.
 
 ```sql
 INSERT INTO app_user (organization_id, name, login_id, password_hash)

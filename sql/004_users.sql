@@ -15,7 +15,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE DOMAIN login_identifier AS text
     CHECK (char_length(VALUE) BETWEEN 3 AND 254 AND VALUE !~ '\s');
 COMMENT ON DOMAIN login_identifier IS
-    'Sign-in name (a username or an email address): 3..254 chars, no whitespace. Unique case-insensitively.';
+    'Sign-in name (a username or an email address): 3..254 chars, no whitespace. Unique per organization, case-insensitively.';
 
 CREATE DOMAIN password_hash AS text
     CHECK (VALUE ~ '^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$');
@@ -72,13 +72,13 @@ CREATE TABLE app_user (
     CONSTRAINT app_user_org_id_key UNIQUE (organization_id, id)
 );
 
--- Sign-in happens before we know the organization, so login ids are unique
--- across all organizations, ignoring case.
-CREATE UNIQUE INDEX app_user_login_id_key ON app_user (lower(login_id));
+-- The organization is known at sign-in (inferred or chosen by the user), so
+-- login ids only need to be unique within an organization, ignoring case.
+CREATE UNIQUE INDEX app_user_org_login_id_key ON app_user (organization_id, lower(login_id));
 
 COMMENT ON TABLE  app_user IS 'A person who can sign in. Belongs to one organization.';
 COMMENT ON COLUMN app_user.name          IS 'Display name.';
-COMMENT ON COLUMN app_user.login_id      IS 'Sign-in name, unique across all organizations (case-insensitive). Case is kept as entered.';
+COMMENT ON COLUMN app_user.login_id      IS 'Sign-in name, unique within the organization (case-insensitive). Case is kept as entered.';
 COMMENT ON COLUMN app_user.password_hash IS 'bcrypt hash of the password; never the plaintext. Set with hash_password().';
 
 CREATE TRIGGER app_user_set_updated_at
@@ -89,9 +89,9 @@ CREATE TRIGGER app_user_set_updated_at
 -- Authentication
 -------------------------------------------------------------------------------
 
--- Returns the user's id when login and password match, otherwise NULL.
+-- Returns the user's id when org, login and password match, otherwise NULL.
 -- Always runs one crypt() so an unknown login takes about as long as a wrong password.
-CREATE FUNCTION authenticate_user(login text, plaintext text)
+CREATE FUNCTION authenticate_user(org_id uuid, login text, plaintext text)
 RETURNS uuid
 LANGUAGE plpgsql STABLE STRICT
 SET search_path = public, pg_temp
@@ -99,7 +99,7 @@ AS $$
 DECLARE
     u app_user;
 BEGIN
-    SELECT * INTO u FROM app_user WHERE lower(login_id) = lower(login);
+    SELECT * INTO u FROM app_user WHERE organization_id = org_id AND lower(login_id) = lower(login);
     IF NOT FOUND THEN
         PERFORM crypt(plaintext, '$2b$12$' || repeat('.', 53));
         RETURN NULL;
@@ -110,5 +110,5 @@ BEGIN
     RETURN NULL;
 END;
 $$;
-COMMENT ON FUNCTION authenticate_user(text, text) IS
-    'Id of the user whose login_id (case-insensitive) and password match, or NULL.';
+COMMENT ON FUNCTION authenticate_user(uuid, text, text) IS
+    'Id of the user in the organization whose login_id (case-insensitive) and password match, or NULL.';

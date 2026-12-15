@@ -34,9 +34,9 @@ BEGIN
     VALUES (org2, 'Olga', 'olga', hash_password('olgaolga', 4)) RETURNING id INTO outsider;
 
     ---------------------------------------------------------------- passwords
-    ASSERT authenticate_user('ALICE@example.com', 'correct horse') = alice, 'login is case-insensitive';
-    ASSERT authenticate_user('alice@example.com', 'wrong horse') IS NULL, 'wrong password rejected';
-    ASSERT authenticate_user('nobody', 'whatever1') IS NULL, 'unknown login rejected';
+    ASSERT authenticate_user(org, 'ALICE@example.com', 'correct horse') = alice, 'login is case-insensitive';
+    ASSERT authenticate_user(org, 'alice@example.com', 'wrong horse') IS NULL, 'wrong password rejected';
+    ASSERT authenticate_user(org, 'nobody', 'whatever1') IS NULL, 'unknown login rejected';
     ASSERT (SELECT password_hash NOT LIKE '%correct horse%' FROM app_user WHERE id = alice), 'no plaintext stored';
 
     BEGIN
@@ -55,12 +55,17 @@ BEGIN
         RAISE EXCEPTION 'non-bcrypt password_hash was accepted';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
+    ASSERT authenticate_user(org2, 'alice@example.com', 'correct horse') IS NULL, 'login is scoped to its org';
     BEGIN
         INSERT INTO app_user (organization_id, name, login_id, password_hash)
-        VALUES (org2, 'Alice 2', 'Alice@Example.com', hash_password('whatever1', 4));
-        RAISE EXCEPTION 'duplicate login id (different case, other org) was accepted';
+        VALUES (org, 'Alice 2', 'Alice@Example.com', hash_password('whatever1', 4));
+        RAISE EXCEPTION 'duplicate login id (different case, same org) was accepted';
     EXCEPTION WHEN unique_violation THEN NULL;
     END;
+    -- The same login id is fine in another organization.
+    INSERT INTO app_user (organization_id, name, login_id, password_hash)
+    VALUES (org2, 'Alice at Other', 'alice@example.com', hash_password('other pass', 4));
+    ASSERT authenticate_user(org2, 'alice@example.com', 'other pass') IS NOT NULL, 'same login in other org works';
     BEGIN
         INSERT INTO app_user (organization_id, name, login_id, password_hash)
         VALUES (org, 'Space', 'has space', hash_password('whatever1', 4));
