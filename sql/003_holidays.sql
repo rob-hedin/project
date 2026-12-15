@@ -13,6 +13,10 @@
 --
 -- Every rule except one_off repeats yearly, optionally limited to a range of
 -- years (effective_years), e.g. Juneteenth from 2021 onward.
+--
+-- A holiday can span several consecutive days (duration_days): the rule gives
+-- the first day. E.g. Thanksgiving + Friday = 4th Thu of Nov, 2 days; winter
+-- break = fixed Dec 26, 6 days. A span may cross into the next year.
 
 -------------------------------------------------------------------------------
 -- Enums
@@ -117,6 +121,7 @@ CREATE TABLE holiday (
     easter_offset_days  day_offset,        -- easter_relative
     one_off_date        date,              -- one_off
 
+    duration_days       day_count          NOT NULL DEFAULT 1,
     observance          holiday_observance NOT NULL DEFAULT 'none',
     -- Years in which the rule applies; '(,)' = every year. Set automatically for one_off.
     effective_years     int4range          NOT NULL DEFAULT '(,)',
@@ -144,6 +149,8 @@ CREATE TABLE holiday (
                 AND num_nulls(month, day_of_month, weekday, week_ordinal, easter_offset_days) = 5
         END
     ),
+    -- Weekend observance shifts are defined for single days only.
+    CONSTRAINT holiday_observance_single_day_chk CHECK (observance = 'none' OR duration_days = 1),
     CONSTRAINT holiday_effective_years_chk CHECK (NOT isempty(effective_years)),
     CONSTRAINT holiday_one_off_years_chk CHECK (
         rule_type <> 'one_off'
@@ -165,7 +172,8 @@ COMMENT ON COLUMN holiday.weekday            IS 'nth_weekday: the weekday counte
 COMMENT ON COLUMN holiday.week_ordinal       IS 'nth_weekday: 1..5 from start of month, -1..-5 from end (-1 = last).';
 COMMENT ON COLUMN holiday.easter_offset_days IS 'easter_relative: days from Western Easter Sunday (Good Friday = -2).';
 COMMENT ON COLUMN holiday.one_off_date       IS 'one_off: the single date of a non-repeating holiday.';
-COMMENT ON COLUMN holiday.observance         IS 'Weekend shift applied to get the day actually taken off.';
+COMMENT ON COLUMN holiday.duration_days      IS 'Number of consecutive days off, starting on the rule''s date (1 = single day).';
+COMMENT ON COLUMN holiday.observance         IS 'Weekend shift applied to get the day actually taken off. Single-day holidays only.';
 COMMENT ON COLUMN holiday.effective_years    IS 'Calendar years the rule applies to, e.g. [2021,) for Juneteenth. Auto-set for one_off.';
 COMMENT ON COLUMN holiday.is_recurring       IS 'True for every rule type except one_off.';
 
@@ -198,7 +206,7 @@ CREATE TRIGGER holiday_set_updated_at
 -- Resolvers
 -------------------------------------------------------------------------------
 
--- Calendar date of a holiday in a year, before any weekend observance shift.
+-- First calendar date of a holiday in a year, before any weekend observance shift.
 -- NULL when the holiday does not occur that year (outside effective_years,
 -- Feb 29 in a non-leap year, a 5th weekday that doesn't exist, ...).
 CREATE FUNCTION holiday_actual_date(h holiday, yr int)
@@ -220,40 +228,51 @@ RETURN CASE
         h.one_off_date
 END;
 COMMENT ON FUNCTION holiday_actual_date(holiday, int) IS
-    'Date the holiday falls on in a given year (no observance shift), or NULL if it does not occur that year.';
+    'First date the holiday falls on in a given year (no observance shift), or NULL if it does not occur that year.';
 
 CREATE FUNCTION holiday_observed_date(h holiday, yr int)
 RETURNS date
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 RETURN observed_date(holiday_actual_date(h, yr), h.observance);
 COMMENT ON FUNCTION holiday_observed_date(holiday, int) IS
-    'Day off for the holiday in a given year, after applying its observance rule.';
+    'First day off for the holiday in a given year, after applying its observance rule.';
 
--- All holidays of an organization whose observed (day-off) date falls in [from_date, to_date].
--- Neighbouring years are scanned too, because observance can move a date across
--- a year boundary (e.g. Sat 2022-01-01 observed Fri 2021-12-31).
+-- All days off for the holiday's occurrence in a year, as a half-open range.
+CREATE FUNCTION holiday_span(h holiday, yr int)
+RETURNS daterange
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+RETURN daterange(holiday_observed_date(h, yr), holiday_observed_date(h, yr) + h.duration_days);
+COMMENT ON FUNCTION holiday_span(holiday, int) IS
+    'Days off for the holiday''s occurrence in a given year, as a [start, end) daterange; NULL if it does not occur.';
+
+-- One row per day off for an organization's holidays within [from_date, to_date].
+-- Neighbouring years are scanned too, because observance or a multi-day span can
+-- cross a year boundary (e.g. Sat 2022-01-01 observed Fri 2021-12-31).
 CREATE FUNCTION organization_holidays(org_id uuid, from_date date, to_date date)
 RETURNS TABLE (
-    holiday_id    uuid,
-    name          label_text,
-    kind          holiday_kind,
-    actual_date   date,
-    observed_date date
+    holiday_id   uuid,
+    name         label_text,
+    kind         holiday_kind,
+    holiday_date date,       -- a single day off
+    span         daterange,  -- the whole occurrence this day belongs to
+    actual_date  date        -- rule date before observance shift
 )
 LANGUAGE sql STABLE PARALLEL SAFE
 BEGIN ATOMIC
-    SELECT h.id, h.name, h.kind, d.actual, d.observed
+    SELECT h.id, h.name, h.kind, day::date, o.span, o.actual
       FROM holiday h
      CROSS JOIN LATERAL generate_series(extract(year FROM from_date)::int - 1,
                                         extract(year FROM to_date)::int + 1) AS y(yr)
-     CROSS JOIN LATERAL (SELECT holiday_actual_date(h, y.yr)   AS actual,
-                                holiday_observed_date(h, y.yr) AS observed) AS d
+     CROSS JOIN LATERAL (SELECT holiday_span(h, y.yr)        AS span,
+                                holiday_actual_date(h, y.yr) AS actual) AS o
+     CROSS JOIN LATERAL generate_series(lower(o.span), upper(o.span) - 1, interval '1 day') AS day
      WHERE h.organization_id = org_id
-       AND d.observed BETWEEN from_date AND to_date
-     ORDER BY d.observed, h.name;
+       AND o.span && daterange(from_date, to_date, '[]')
+       AND day::date BETWEEN from_date AND to_date
+     ORDER BY day, h.name;
 END;
 COMMENT ON FUNCTION organization_holidays(uuid, date, date) IS
-    'Resolved holidays for an organization whose observed date is within [from_date, to_date].';
+    'Days off from an organization''s holidays within [from_date, to_date], one row per day.';
 
 CREATE FUNCTION is_working_day(org_id uuid, d date)
 RETURNS boolean

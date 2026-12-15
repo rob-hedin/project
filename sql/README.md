@@ -27,14 +27,17 @@ Each holiday is stored once as a rule, and its date is computed per year:
 | `one_off` | `one_off_date` | Company shutdown 2026-12-24 |
 
 - `kind` is `government` or `company`.
-- `observance` shifts weekend dates to the day off: `nearest_weekday` (Sat to Fri, Sun to Mon, US federal) or `following_weekday` (Sat/Sun to Mon).
+- `duration_days` (default 1) makes a holiday span consecutive days starting on the rule's date, e.g. Thanksgiving + Friday (4th Thursday of November, 2 days) or a winter break (Dec 26, 6 days). A span can run into the next year.
+- `fixed_date` rows must name a real day: 30-day months stop at 30 and February at 29. A Feb 29 holiday is skipped in non-leap years.
+- `observance` shifts weekend dates to the day off: `nearest_weekday` (Sat to Fri, Sun to Mon, US federal) or `following_weekday` (Sat/Sun to Mon). Single-day holidays only.
 - `effective_years` limits a recurring rule to a range of years, e.g. `[2021,)` for Juneteenth. It is set automatically for `one_off` rows.
 - A name can repeat within an org as long as its year ranges don't overlap.
 
 Useful functions:
 
-- `holiday_actual_date(holiday, year)` / `holiday_observed_date(holiday, year)`
-- `organization_holidays(org_id, from_date, to_date)`: resolved holidays by observed date
+- `holiday_actual_date(holiday, year)` / `holiday_observed_date(holiday, year)`: first day of the occurrence
+- `holiday_span(holiday, year)`: all days off for the occurrence, as a `daterange`
+- `organization_holidays(org_id, from_date, to_date)`: one row per day off in the range
 - `is_working_day(org_id, date)`
 - `easter_sunday(year)`, `nth_weekday_of_month(year, month, weekday, n)`
 

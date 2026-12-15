@@ -54,6 +54,19 @@ SELECT h.name || ' ' || y, holiday_observed_date(h, y), w
     ('Leap Day Party',   2028, '2028-02-29')
   ) AS t(n, y, w) ON t.n = h.name;
 
+-- Multi-day holidays: Thanksgiving is Thu+Fri; winter break runs Dec 26 for 8 days, into January.
+UPDATE holiday SET duration_days = 2 WHERE name = 'Thanksgiving';
+INSERT INTO holiday (organization_id, name, kind, rule_type, month, day_of_month, duration_days)
+SELECT id, 'Winter break', 'company', 'fixed_date', 12, 26, 8 FROM organization;
+
+INSERT INTO expect
+SELECT 'thanksgiving span 2026', upper(holiday_span(h, 2026)) - 1, date '2026-11-27'
+  FROM holiday h WHERE name = 'Thanksgiving'
+UNION ALL
+SELECT 'winter break last day 2026', max(holiday_date), date '2027-01-02'
+  FROM organization_holidays((SELECT id FROM organization), '2026-12-01', '2027-01-31')
+ WHERE name = 'Winter break';
+
 -- Two one-off rows with the same name got distinct, auto-set year ranges.
 INSERT INTO expect
 SELECT 'one_off years ' || lower(effective_years), one_off_date, make_date(lower(effective_years), 12, 24)
@@ -61,7 +74,7 @@ SELECT 'one_off years ' || lower(effective_years), one_off_date, make_date(lower
 
 -- Range query crosses the year boundary.
 INSERT INTO expect
-SELECT 'range new year 2022', observed_date, date '2021-12-31'
+SELECT 'range new year 2022', holiday_date, date '2021-12-31'
   FROM organization_holidays((SELECT id FROM organization), '2021-12-01', '2021-12-31')
  WHERE name = 'New Year''s Day';
 
@@ -76,9 +89,13 @@ BEGIN
 
     IF NOT is_working_day(org, '2026-11-25') THEN RAISE EXCEPTION 'Wed before Thanksgiving should be a working day'; END IF;
     IF is_working_day(org, '2026-11-26')     THEN RAISE EXCEPTION 'Thanksgiving should not be a working day'; END IF;
+    IF is_working_day(org, '2026-11-27')     THEN RAISE EXCEPTION 'Day after Thanksgiving should not be a working day'; END IF;
     IF is_working_day(org, '2026-11-28')     THEN RAISE EXCEPTION 'Saturday should not be a working day'; END IF;
-    IF (SELECT count(*) FROM organization_holidays(org, '2026-01-01', '2026-12-31')) <> 9 THEN
-        RAISE EXCEPTION 'expected 9 holidays in 2026, got %', (SELECT count(*) FROM organization_holidays(org, '2026-01-01', '2026-12-31'));
+    IF is_working_day(org, '2026-01-02')     THEN RAISE EXCEPTION 'Jan 2 is in the 2025 winter break'; END IF;
+    IF NOT is_working_day(org, '2026-01-05') THEN RAISE EXCEPTION 'Jan 5 should be a working day'; END IF;
+    -- 8 single-day rows + Thanksgiving x2 + winter break 2026 (Dec 26-31) x6 + 2025 break spill-over (Jan 1-2) x2
+    IF (SELECT count(*) FROM organization_holidays(org, '2026-01-01', '2026-12-31')) <> 18 THEN
+        RAISE EXCEPTION 'expected 18 holiday days in 2026, got %', (SELECT count(*) FROM organization_holidays(org, '2026-01-01', '2026-12-31'));
     END IF;
 
     -- Constraint checks: each statement must fail.
@@ -86,6 +103,18 @@ BEGIN
         INSERT INTO holiday (organization_id, name, kind, rule_type, month, day_of_month)
         VALUES (org, 'Bad', 'company', 'fixed_date', 4, 31);
         RAISE EXCEPTION 'April 31 was accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO holiday (organization_id, name, kind, rule_type, month, day_of_month)
+        VALUES (org, 'Bad', 'company', 'fixed_date', 2, 30);
+        RAISE EXCEPTION 'February 30 was accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO holiday (organization_id, name, kind, rule_type, month, day_of_month, duration_days, observance)
+        VALUES (org, 'Bad', 'company', 'fixed_date', 7, 4, 2, 'nearest_weekday');
+        RAISE EXCEPTION 'observance on a multi-day holiday was accepted';
     EXCEPTION WHEN check_violation THEN NULL;
     END;
     BEGIN

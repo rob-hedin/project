@@ -88,7 +88,9 @@ COMMENT ON DOMAIN month_of_year IS 'Calendar month, 1 = January .. 12 = December
 
 CREATE DOMAIN day_of_month AS smallint
     CHECK (VALUE BETWEEN 1 AND 31);
-COMMENT ON DOMAIN day_of_month IS 'Day within a month, 1..31 (validity for a given month is checked by the using table).';
+-- Only the generic 1..31 range is checkable here, since a domain can't see the month.
+-- Tables pair it with a month and enforce the real month length (see holiday_rule_params_chk).
+COMMENT ON DOMAIN day_of_month IS 'Day within a month, 1..31. Month-specific validity (30-day months, February) is checked by the using table.';
 
 CREATE DOMAIN week_ordinal AS smallint
     CHECK (VALUE BETWEEN -5 AND 5 AND VALUE <> 0);
@@ -97,6 +99,10 @@ COMMENT ON DOMAIN week_ordinal IS 'Which occurrence of a weekday in a month: 1..
 CREATE DOMAIN day_offset AS smallint
     CHECK (VALUE BETWEEN -366 AND 366);
 COMMENT ON DOMAIN day_offset IS 'Signed number of days relative to an anchor date.';
+
+CREATE DOMAIN day_count AS smallint
+    CHECK (VALUE BETWEEN 1 AND 366);
+COMMENT ON DOMAIN day_count IS 'Positive number of consecutive days, 1..366.';
 
 -------------------------------------------------------------------------------
 -- Trigger helpers
