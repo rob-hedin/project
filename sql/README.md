@@ -15,6 +15,8 @@ done
 | `001_common_types.sql` | `btree_gist` extension, `weekday` enum, shared domains (`label_text`, `iana_time_zone`, `weekday_set`, ...), helper functions |
 | `002_organization.sql` | `organization` (tenant): name, time zone, workday start/end, working days |
 | `003_holidays.sql` | `holiday` recurrence rules per org, plus date resolvers |
+| `004_users.sql` | `pgcrypto`, `app_user` (name, login id, bcrypt password hash), password helpers |
+| `005_projects.sql` | `project` (short name, name, description), `project_member` with `project_role`, owner rules |
 
 # Holidays
 Each holiday is stored once as a rule, and its date is computed per year:
@@ -41,5 +43,31 @@ Useful functions:
 - `is_working_day(org_id, date)`
 - `easter_sunday(year)`, `nth_weekday_of_month(year, month, weekday, n)`
 
+# Users
+`app_user` (`user` is a reserved word) belongs to one organization.
+
+- `login_id` is a username or email: 3 to 254 characters, no whitespace. It is unique across all organizations, ignoring case, because sign-in happens before the organization is known.
+- `password_hash` holds a bcrypt hash, never the plaintext. The domain rejects anything that isn't a bcrypt string.
+- `hash_password(plaintext [, cost])` hashes with a fresh salt (cost 12 by default). Passwords must be 8 characters to 72 bytes (bcrypt ignores anything past 72 bytes, so longer ones are rejected rather than silently truncated).
+- `authenticate_user(login, plaintext)` returns the user id, or NULL.
+
+```sql
+INSERT INTO app_user (organization_id, name, login_id, password_hash)
+VALUES (:org, 'Alice', 'alice@example.com', hash_password('correct horse'));
+```
+
+# Projects and access
+- `short_name` is the human-friendly key: 1 to 20 of `A-Z`, `0-9`, `_`. It is unique within an organization (two organizations can both have `WEB`).
+- `description` is optional.
+- `project_member` gives a user one `project_role` on a project: `owner`, `administrator`, `read_write` or `read_only`. Members must be in the project's organization.
+- The enum is ordered least to most privileged, so `role >= 'read_write'` means "can edit". `project_role_of(project_id, user_id)` returns the role or NULL.
+- Inserting a project requires `created_by`; that user is added as `owner` automatically.
+- A project must always have at least one owner. Demoting, removing or deleting the last owner fails at commit. The check is deferred, so a handover can happen in either order within one transaction. Deleting the project itself is always allowed.
+- Deleting the creator sets `created_by` to NULL (as long as another owner remains).
+
 # Tests
-`sql/tests/holidays_test.sql` runs smoke tests inside a rolled-back transaction against a database with the migrations applied.
+Files in `sql/tests/` run smoke tests inside rolled-back transactions against a database with the migrations applied:
+
+```sh
+for t in sql/tests/*.sql; do psql -v ON_ERROR_STOP=1 -d "$DB" -f "$t"; done
+```
